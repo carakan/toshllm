@@ -28,28 +28,7 @@ strip_binaries() {
 
 LLAMA_COMMIT="${LLAMA_COMMIT:-309dc3403ad7ce504ef0dec3d3cae079d08e0616}"   # llama.cpp commit validated against the patches
 WHISPER_COMMIT="${WHISPER_COMMIT:-371b5a7561823ab2bb32142d2751e35e7534727b}" # whisper.cpp v1.9.3
-# stable-diffusion.cpp: upstream e7b7ec6 with commits cherry-picked on top, because the
-# commits between them and master ask for a ggml API this ggml does not have
-# (ggml_backend_sched_set_compute_callback, the ggml-ext registry, GGML_GLU_OP_SITU).
-# The list is applied in order by build_image_engine, so the tree is reproducible from
-# upstream alone: e239e4b (the native ggml GLU), 133087d (auto-fit prefers a discrete GPU
-# over an integrated one), 250ea6e (the CUDA layer split), b4d6b83 (integer LoRA scalars
-# convert to FP32), 6225bf8 (MOSS reads the qkv slices as views) and d135894 (the
-# MiniMax-H3 latent hires pass).
-# Then the commits after d135894 that still build on this ggml: fdfc913 (ControlNet Union
-# for SDXL), 7bcd4ce (the LoRA multiplier and the prompt spacing in the metadata),
-# b43af40 (the Flux scheduler counts the patch tokens), b43ce4b (the Krea2 text-fusion
-# names survive a Kohya LoRA), fc350be (the server reports the generation stages),
-# f977add (Metal does not use batch_cfg), d22dcda (the device type is cached),
-# cfdf3cf (the LoRAs merge in F32), 008b9a2 (the MiniMax-H3 token_refiner weights),
-# 991f825 (the MSVC parallelism), fbb381d/c44cbec/d36f72b (the README),
-# 46da352 (the layer split follows the device capacity), 73fef08 (the server web UI)
-# and a3f46b6 (the server queue limits are configurable).
-# The commits between them and upstream master that are left out ask for the ggml-ext
-# registry (45a63ac), the ggml chunk helper of the runner refactor (56070ea) or the
-# ggml compute callback (ddc367a), all of which need the newer ggml below.
-SD_COMMIT="${SD_COMMIT:-e7b7ec6}"                                   # stable-diffusion.cpp base commit
-SD_CHERRY_PICKS="${SD_CHERRY_PICKS:-e239e4b 133087d 250ea6e b4d6b83 6225bf8 d135894 fdfc913 7bcd4ce b43af40 b43ce4b fc350be f977add d22dcda cfdf3cf 008b9a2 991f825 fbb381d c44cbec 46da352 d36f72b 73fef08 a3f46b6}"
+SD_COMMIT="${SD_COMMIT:-77b72a2efed78f55de26892c7e909cee001e8b83}"  # stable-diffusion.cpp commit validated for image gen
 # The image engine stays on the ggml commit its Metal patches were written against: upstream
 # split ggml-metal.metal into kernels/ and moved the flash-attention kernels into per-type
 # files, so the AMD backend would have to be rewritten for it. The sd.cpp code above moves
@@ -445,27 +424,9 @@ build_image_engine() {
     # precision, and this ggml only has the two per-op setters it replaces.
     git apply --include='ggml/include/ggml.h' --include='ggml/src/ggml.c' -p1 "$ROOT/patches/image/0068-image-ggml-prec-set-acc.patch"
     # ggml_rope_apply: the newer sd.cpp code applies precomputed rotary matrices with it. The
-    # op does not exist in this ggml, so the CPU implementation is backported by 0069 and the
-    # Metal kernel is added by 0070: without it the scheduler moves every attention's q and k
-    # to the host on each step, which was most of the DiT's time on MOSS-Image.
+    # op does not exist in this ggml, so the CPU implementation is backported; the Metal
+    # backend reports the op unsupported and the scheduler runs it on the CPU.
     git apply --include='ggml/include/ggml.h' --include='ggml/src/ggml.c' --include='ggml/src/ggml-cpu/*' -p1 "$ROOT/patches/image/0069-image-ggml-rope-apply.patch"
-    git apply --include='ggml/src/ggml-metal/*' -p1 "$ROOT/patches/image/0070-image-metal-rope-apply.patch"
-    # TensorStorage::logical_ne0: the ControlNet Union code of the newer upstream asks for
-    # the width the model reads a tensor as. Upstream added it with the packed INT4 convrot,
-    # that this engine does not have, so the accessor is backported on its own.
-    git apply -p1 "$ROOT/patches/image/0071-image-tensor-storage-logical-ne0.patch"
-    # Two fixes backported from upstream ggml that this engine can take without the newer
-    # ggml they landed on: NORM and RMS_NORM clamped the threadgroup count to the row
-    # length and so left the last, partial simdgroup of a row uncounted, and a failed
-    # buffer allocation dereferenced a null buffer instead of reporting the OOM.
-    git apply --include='ggml/src/ggml-metal/*' -p1 "$ROOT/patches/image/0072-image-metal-norm-partial-simd.patch"
-    git apply --include='ggml/src/ggml-metal/*' -p1 "$ROOT/patches/image/0073-image-metal-alloc-null-check.patch"
-    # Two more backports from upstream ggml: the flash-attention support check now refuses
-    # the asymmetric K/V pairs its kernels do not instantiate, and threadgroup memory is
-    # padded to the 16-byte alignment Metal requires, so a misaligned buffer can no longer
-    # be handed to a kernel.
-    git apply --include='ggml/src/ggml-metal/*' -p1 "$ROOT/patches/image/0074-image-metal-fa-kv-guards.patch"
-    git apply --include='ggml/src/ggml-metal/*' -p1 "$ROOT/patches/image/0075-image-metal-smem-align.patch"
     echo "applied ggml-metal hunks of 0001 + 0003 + core fallback 0004 + ext wave64 0008 to stable-diffusion.cpp"
 
     # This ggml is on a different commit, so an ambiguous hunk can land on the wrong
