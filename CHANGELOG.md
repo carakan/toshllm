@@ -3,6 +3,16 @@
 All notable changes to ToshLLM are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+
+- **Images: MOSS-Image SFT.** A 5B model that follows prompts and edits from reference images, with the FLUX.2 VAE and a Qwen3.5 9B text encoder. On a Radeon RX 6800 XT a 1024x1024 image takes about 4 min 30 s at 20 steps.
+
+### Changed
+
+- **Images: the engine moves to upstream master,** which also brings FLUX.3 and Chroma.
+
 ## [0.89.0] - 2026-12-07
 
 ### Added
