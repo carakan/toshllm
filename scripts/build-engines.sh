@@ -28,11 +28,16 @@ strip_binaries() {
 
 LLAMA_COMMIT="${LLAMA_COMMIT:-309dc3403ad7ce504ef0dec3d3cae079d08e0616}"   # llama.cpp commit validated against the patches
 WHISPER_COMMIT="${WHISPER_COMMIT:-371b5a7561823ab2bb32142d2751e35e7534727b}" # whisper.cpp v1.9.3
-# stable-diffusion.cpp: upstream e7b7ec6 with two commits cherry-picked on top, because the
+# stable-diffusion.cpp: upstream e7b7ec6 with commits cherry-picked on top, because the
 # commits between them and master ask for a ggml API this ggml does not have
-# (ggml_backend_sched_set_compute_callback): e239e4b (the native ggml GLU) and 133087d
-# (auto-fit prefers a discrete GPU over an integrated one).
-SD_COMMIT="${SD_COMMIT:-a99e39ef0b5536cd15f01df4423e862d395018d8}"  # stable-diffusion.cpp commit validated for image gen
+# (ggml_backend_sched_set_compute_callback, the ggml-ext registry, GGML_GLU_OP_SITU).
+# The list is applied in order by build_image_engine, so the tree is reproducible from
+# upstream alone: e239e4b (the native ggml GLU), 133087d (auto-fit prefers a discrete GPU
+# over an integrated one), 250ea6e (the CUDA layer split), b4d6b83 (integer LoRA scalars
+# convert to FP32), 6225bf8 (MOSS reads the qkv slices as views) and d135894 (the
+# MiniMax-H3 latent hires pass).
+SD_COMMIT="${SD_COMMIT:-e7b7ec6}"                                   # stable-diffusion.cpp base commit
+SD_CHERRY_PICKS="${SD_CHERRY_PICKS:-e239e4b 133087d 250ea6e b4d6b83 6225bf8 d135894}"
 # The image engine stays on the ggml commit its Metal patches were written against: upstream
 # split ggml-metal.metal into kernels/ and moved the flash-attention kernels into per-type
 # files, so the AMD backend would have to be rewritten for it. The sd.cpp code above moves
