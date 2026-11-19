@@ -134,6 +134,6 @@
 +        // the decoder the room the sampler is holding
 +        sd->release_diffusion_weights();
 +
-         sd_audio_t* generated_audio = nullptr;
+         sd::Audio* generated_audio = nullptr;
          if (sd->version == VERSION_WAN2_2_S2V && sd_vid_gen_params->ref_audios_count > 0) {
              // Return the driving track for muxing with the generated video.
