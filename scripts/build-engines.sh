@@ -341,10 +341,11 @@ build_image_engine() {
     git -C ggml checkout -- . 2>/dev/null || true
 
     # The AMD Metal backend, ported onto upstream's kernels/ layout: the ggml-level types
-    # and ops it needs, the Metal kernels, and the Metal host side.
+    # and ops it needs, the Metal kernels, and the Metal host side. The series is cut from
+    # the ggml repo root, so it applies with the submodule as the working directory.
     for patch in "$ROOT"/patches/image-metal/*.patch; do
         [ -f "$patch" ] || continue
-        git apply -p1 "$patch"
+        git -C ggml apply -p1 "$patch"
         echo "applied ${patch#$ROOT/patches/}"
     done
     # Two fixes upstream ggml has not taken yet, and they still apply on the new base:
