@@ -59,17 +59,17 @@ if [ ! -d "$WORK/ggml" ]; then
 fi
 [ -d "$WORK/ggml" ] || { fail "cannot get the ggml worktree at $GGML_COMMIT"; exit 1; }
 
-# The worktree is the ggml project itself; the series is written against the engine's
-# root, where the submodule sits in ggml/, so the paths are prefixed on the way in.
+# The worktree is the ggml project itself; the series is cut from the ggml repo root
+# (the build applies it with git -C ggml apply -p1), so the same strip level here.
 for patch in $SERIES; do
     # each patch lands on the series before it, the way the build applies them, so a
     # patch is checked against the accumulated tree and not against the bare commit
-    if ! git -C "$WORK/ggml" apply --check -p2 "$ROOT/$patch" 2>/dev/null; then
+    if ! git -C "$WORK/ggml" apply --check -p1 "$ROOT/$patch" 2>/dev/null; then
         fail "$(basename "$patch") does not apply after the patches before it"
-        git -C "$WORK/ggml" apply --check -p2 "$ROOT/$patch" 2>&1 | head -5
+        git -C "$WORK/ggml" apply --check -p1 "$ROOT/$patch" 2>&1 | head -5
     else
         ok "$(basename "$patch")"
-        git -C "$WORK/ggml" apply -p2 "$ROOT/$patch" 2>/dev/null
+        git -C "$WORK/ggml" apply -p1 "$ROOT/$patch" 2>/dev/null
     fi
 done
 
