@@ -1,0 +1,100 @@
+diff --git a/src/core/metal/int8.metal b/src/core/metal/int8.metal
+index 41f4a32..3cc5ed5 100644
+--- a/src/core/metal/int8.metal
++++ b/src/core/metal/int8.metal
+@@ -143 +143,43 @@ kernel void sd_i8_multiply(device const char* weight [[buffer(0)]],
+ }
++
++kernel void sd_i8_multiply_amd(device const char* weight [[buffer(0)]],
++                               device const char* input [[buffer(1)]],
++                               device const float* xs [[buffer(2)]],
++                               device const float* ws [[buffer(3)]],
++                               device const float* bias [[buffer(4)]],
++                               device float* output [[buffer(5)]],
++                               constant MatParams& p [[buffer(6)]],
++                               uint2 tile [[threadgroup_position_in_grid]],
++                               uint tid [[thread_index_in_threadgroup]]) {
++    // A discrete AMD GPU has a 32-lane SIMD group but no matrix unit, so the tile is walked
++    // with per-thread dot products. Every 256-term chunk is summed as an integer (it stays
++    // inside FP32's exact range) and the chunks are added as floats, like sd_i8_multiply.
++    const uint row0 = tile.y * 32, col0 = tile.x * 32;
++    for (uint index = tid; index < 1024; index += 128) {
++        const uint row = row0 + index / 32;
++        const uint col = col0 + index % 32;
++        if (row >= p.rows || col >= p.n) {
++            continue;
++        }
++        device const char* xrow = input + (ulong) row * p.k;
++        device const char* wrow = weight + (ulong) col * p.k;
++        float acc = 0.f;
++        int chunk = 0;
++        for (uint kk = 0; kk < p.k; ++kk) {
++            chunk += int(xrow[kk]) * int(wrow[kk]);
++            if ((kk & 255) == 255) {
++                acc += float(chunk);
++                chunk = 0;
++            }
++        }
++        acc += float(chunk);
++        float value = acc * xs[row];
++        if (p.flags & 1) {
++            value *= ws[col];
++        }
++        if (p.flags & 2) {
++            value += bias[col];
++        }
++        output[(ulong) row * p.n + col] = value;
++    }
++}
+diff --git a/src/core/metal/int8.mm b/src/core/metal/int8.mm
+index 1fb2d56..fb40086 100644
+--- a/src/core/metal/int8.mm
++++ b/src/core/metal/int8.mm
+@@ -17,2 +17,3 @@ namespace sd_metal {
+         id<MTLComputePipelineState> multiply     = nil;
++        id<MTLComputePipelineState> multiply_amd = nil;
+         id<MTLComputePipelineState> multiply_mpp = nil;
+@@ -25,2 +26,3 @@ namespace sd_metal {
+             [multiply release];
++            [multiply_amd release];
+             [multiply_mpp release];
+@@ -196,3 +198,4 @@ namespace sd_metal {
+             id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+-            [encoder setComputePipelineState:kernels->multiply_mpp ? kernels->multiply_mpp : kernels->multiply];
++            [encoder setComputePipelineState:kernels->multiply_mpp ? kernels->multiply_mpp
++                                            : kernels->multiply ? kernels->multiply : kernels->multiply_amd];
+             set_buffer(encoder, w, 0);
+@@ -243,4 +246,7 @@ void sd_ggml_register_metal_i8(ggml_backend_dev_t device) {
+         id<MTLDevice> metal = (id<MTLDevice>)get_device(device);
+-        if (!metal || ![metal supportsFamily:MTLGPUFamilyApple7])
++        if (!metal)
+             return;
++        // Apple7 stood for "has a SIMD-group matrix unit". A discrete AMD GPU has Metal 3 and a
++        // 32-lane SIMD group but no matrix unit, so it takes the scalar-dot kernel instead.
++        const bool has_simdgroup_matrix = [metal supportsFamily:MTLGPUFamilyApple7];
+         auto kernels               = std::make_unique<Kernels>();
+@@ -265,8 +271,15 @@ void sd_ggml_register_metal_i8(ggml_backend_dev_t device) {
+         kernels->quantize = pipeline(@"sd_i8_quantize");
+-        kernels->multiply = pipeline(@"sd_i8_multiply");
++        if (has_simdgroup_matrix) {
++            kernels->multiply = pipeline(@"sd_i8_multiply");
++        } else {
++            kernels->multiply_amd = pipeline(@"sd_i8_multiply_amd");
++        }
+         [library release];
+-        if (!kernels->rotate || !kernels->quantize || !kernels->multiply ||
+-            kernels->quantize.threadExecutionWidth != 32 || kernels->multiply.threadExecutionWidth != 32 ||
++        if (!kernels->rotate || !kernels->quantize || (!kernels->multiply && !kernels->multiply_amd) ||
++            kernels->quantize.threadExecutionWidth != 32 ||
++            (kernels->multiply && kernels->multiply.threadExecutionWidth != 32) ||
+             kernels->rotate.maxTotalThreadsPerThreadgroup < 256 ||
+-            kernels->quantize.maxTotalThreadsPerThreadgroup < 256 || kernels->multiply.maxTotalThreadsPerThreadgroup < 128) {
++            kernels->quantize.maxTotalThreadsPerThreadgroup < 256 ||
++            (kernels->multiply && kernels->multiply.maxTotalThreadsPerThreadgroup < 128) ||
++            (kernels->multiply_amd && kernels->multiply_amd.maxTotalThreadsPerThreadgroup < 128)) {
+             NSLog(@"sd.cpp Metal INT8 pipelines unavailable: %@", error);
+@@ -277,2 +290,4 @@ void sd_ggml_register_metal_i8(ggml_backend_dev_t device) {
+             NSLog(@"sd.cpp Metal INT8: using TensorOps INT8 x INT8 -> INT32");
++        } else if (kernels->multiply_amd) {
++            NSLog(@"sd.cpp Metal INT8: scalar-dot kernel (device has no SIMD-group matrix unit)");
+         }
