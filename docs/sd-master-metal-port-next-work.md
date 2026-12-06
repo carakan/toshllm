@@ -88,6 +88,56 @@ The symptom was MOSS-Image SFT rendering pure noise on the GPU while the same en
 the CPU rendered a correct image, and it disappeared with `TOSH_CPY_TRANSPOSE_DISABLE=1`.
 The gate now rejects the reshape, and the general copy path handles it.
 
+## Taking a llama.cpp patch into the image engine
+
+The two engines carry the **same** AMD Metal work: `patches/llama/metal/*` and
+`patches/image-metal/*` are two cuts of one backend, so the llama side is not a source
+of features the image engine never got. Comparing the identifiers every llama patch
+introduces against the image engine's whole ggml, 16 of the 46 llama patches that touch
+`ggml-metal` have something the image tree does not have. Ten of those are LLM machinery
+an image engine has no use for (Dynamic MoE with its host cache, expert prefetch,
+multi-GPU events and allreduce, Inkling2, dflash, the 8-bit recurrent state, the turbo KV
+and WHT caches). The rest are the portable ones:
+
+| llama patch | what the image engine lacks | what it takes |
+|---|---|---|
+| `0082` (PR #173) the wave64 mul_mat allowlist | the type gate that keeps a wave64 card from building a pipeline that does not exist | ported here, see below |
+| `0079` the mxfp4 value table on AMD | the image tree's wave32 mxfp4 mat-vec reads the value table from a device constant and returns `inf` on this card (the 20 `mxfp4` failures of the backend suite) | llama's fix is a pipeline constant the image tree's kernels do not have; it needs the kernel ported, not the patch cherry-picked |
+| `0087` the discrete-GPU query | an exported backend proc the app uses for its live-VRAM report | the image engine picks its device itself, so it has no user |
+| `0007` the wave64 mul_mat_id kernel | the batched wave64 mat-mat with ids | only MoE runs `mul_mat_id`; the image tree has the wave64 mat-vec ids kernel, so the port refuses the op instead of aborting on a missing pipeline |
+
+The method for a portable patch, worked out on `0082`:
+
+1. **Apply it in the image tree.** llama's patches are cut from the llama.cpp root and
+   the image series from the ggml root, so inside `vendor/stable-diffusion.cpp/ggml` it
+   is `git apply --reject -p2 patches/llama/metal/<patch>`. The hunks that land are the
+   ones whose context the two trees still share.
+2. **Re-anchor the hunks that do not.** The image tree's host side is split the way the
+   port needs it (`ggml-metal-device.cpp` holds upstream's host code, `ggml-metal-device.m`
+   the AMD additions), and its `mul_mv` kernels are a port of the same kernels, so the
+   context differs even where the logic does not.
+3. **Regenerate the series from the resolved tree and prove the round trip.** Commit the
+   tree, cut the three patches against the pinned ggml commit (`5db9ef67`), then reset to
+   the pin, apply the three patches and require the tree to come back byte-identical.
+4. **Build and test.** `SD_BUILD_DIR=build-static-next SKIP_LLAMA=1 SKIP_WHISPER=1
+   ./scripts/build-engines.sh`, then `test-backend-ops -b MTL0 -o MUL_MAT` and
+   `-o MUL_MAT_ID` on the ported ggml, then the two renders.
+
+### PR #173 in the image engine
+
+llama's `0082` adds `ggml_metal_supports_wave64_mul_mat_type` and
+`ggml_metal_supports_wave64_mul_mat_op` and routes the wave64 `mul_mat` and
+`mul_mat_id` paths through them, so a wave64 card (Polaris, Vega) refuses a type it has
+no kernel for instead of claiming support for it and aborting when the pipeline does not
+exist. The image engine has the same wave64 kernels, so a user on one of those cards
+rendering an image would hit the same abort.
+
+The port is the same helper, the wave64 `mul_mat` path through it, and the wave64
+`mul_mat_id` path **refused**: this tree has the wave64 mat-vec ids kernel but not the
+batched wave64 mat-mat ids kernel that llama carries in `mul_mm_w64.metal`, so allowing
+the op would be the abort the patch exists to prevent. This card is wave32, so the
+wave64 branch is never reached here and nothing changes for it.
+
 ## Measurements
 
 Same machine, same models, same seed (7), the stable engine and the ported engine one
@@ -112,6 +162,10 @@ after the other with nothing else on the card.
 Both renders are correct images (`/tmp/final-qwen-512.png`, `/tmp/final-moss-1024.png` in
 the session that produced this file).
 
+After the PR #173 port the same two renders take **17.05 s** (Qwen, 8 steps at 512×512)
+and **193.22 s** (MOSS, 20 steps at 1024×1024): the same numbers within the run-to-run
+noise, and both images are correct (`/tmp/wave64-qwen.png`, `/tmp/wave64-moss.png`).
+
 `./scripts/test-amd-metal-port.sh` passes: the series applies to the pinned ggml, the
 function constants do not collide, the dispatch gate matches the support check, and the
 ggml-level API the Metal side calls is declared.
@@ -119,7 +173,9 @@ ggml-level API the Metal side calls is declared.
 The ggml backend suite of the ported ggml (`test-backend-ops -b MTL0`) reports
 **2536/2556** MUL_MAT cases passing; the 20 failures are all `mxfp4`, a format the card
 has no hardware for. Every bf16 case passes, which matters because the port emulates
-bf16 (`bf16e`) on a card whose Metal has the type but no arithmetic.
+bf16 (`bf16e`) on a card whose Metal has the type but no arithmetic. The same suite
+after the PR #173 port reports the same **2536/2556** for MUL_MAT (the same 20 `mxfp4`
+failures) and **3/3 backends passing** for MUL_MAT_ID.
 
 ## What a ship into the next tag still needs
 
@@ -147,6 +203,12 @@ Done on this branch:
   single `default.metallib` when it has that instead. The server is not bundled: the app
   spawns `sd-cli` in standalone mode, and the ComfyUI plugin runs the server from the
   engine build.
+- **The wave64 mul_mat allowlist (llama's PR #173) is in the image engine.** The
+  `0082` patch's helper was re-anchored in `patches/image-metal/0003-metal-host.patch`,
+  the wave64 `mul_mat` path runs through it, and the wave64 `mul_mat_id` path is refused
+  because this tree has no batched wave64 mat-mat ids kernel. The series was regenerated
+  against the pinned ggml and the round trip (apply from the pin → byte-identical tree)
+  holds.
 
 
 ## Reproduction
