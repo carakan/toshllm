@@ -167,15 +167,23 @@ cp Assets/model-icons/*.webp Assets/model-icons/sources.json "$APP/Contents/Reso
 
 
 # Image generation engine (stable-diffusion.cpp; optional)
+# The server is not bundled: the app spawns sd-cli in standalone mode, and the ComfyUI
+# plugin runs the server from the engine build itself.
 IMAGE_STATIC="vendor/stable-diffusion.cpp/build-static/bin"
 if [ -x "$IMAGE_STATIC/sd-cli" ]; then
-    if [ ! -f "$IMAGE_STATIC/default.metallib" ]; then
-        echo "ERROR: image-engine default.metallib is required; rebuild the engines" >&2
-        exit 1
-    fi
     mkdir -p "$APP/Contents/Resources/bin-image"
     cp "$IMAGE_STATIC/sd-cli" "$APP/Contents/Resources/bin-image/"
-    cp "$IMAGE_STATIC/default.metallib" "$APP/Contents/Resources/bin-image/"
+    # Two Metal layouts: the engine before the ggml split ships one default.metallib, the
+    # engine after it ships one library per kernel under kernels/, with a fingerprint that
+    # says which source each library came from.
+    if [ -d "$IMAGE_STATIC/kernels" ]; then
+        cp -R "$IMAGE_STATIC/kernels" "$APP/Contents/Resources/bin-image/"
+    elif [ -f "$IMAGE_STATIC/default.metallib" ]; then
+        cp "$IMAGE_STATIC/default.metallib" "$APP/Contents/Resources/bin-image/"
+    else
+        echo "ERROR: the image engine has no Metal libraries; rebuild the engines" >&2
+        exit 1
+    fi
     echo "bundled image generation engine"
 fi
 
@@ -294,7 +302,7 @@ for exe in "$APP/Contents/Resources/bin/"* "$APP/Contents/Resources/bin-image/"*
 done
 
 [ -x "$APP/Contents/Resources/bin/llama-server" ] && codesign --force -s - "$APP/Contents/Resources/bin/"*(.)
-[ -x "$APP/Contents/Resources/bin-image/sd-cli" ] && codesign --force -s - "$APP/Contents/Resources/bin-image/"*
+[ -x "$APP/Contents/Resources/bin-image/sd-cli" ] && codesign --force -s - "$APP/Contents/Resources/bin-image/"*(.)
 [ -x "$APP/Contents/Resources/bin-audio/whisper-cli" ] && codesign --force -s - "$APP/Contents/Resources/bin-audio/"*
 if [ -x "$APP/Contents/Resources/tosh-sympy/python/bin/python3" ]; then
     # NumPy and SciPy are made of extension modules and libraries: each is a Mach-O that needs its own signature

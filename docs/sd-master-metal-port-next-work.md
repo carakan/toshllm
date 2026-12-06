@@ -123,22 +123,31 @@ bf16 (`bf16e`) on a card whose Metal has the type but no arithmetic.
 
 ## What a ship into the next tag still needs
 
-1. **`make-app.sh` for the split layout.** It requires `bin-image/default.metallib` and
-   copies only `sd-cli`; this engine loads `bin-image/kernels/*.metallib` and reads no
-   `default.metallib`.
-2. **`sd-server` in the build.** `-t sd-cli` is the only target the script builds, so the
-   server the ComfyUI plugin talks to is still the old hand-built binary. The frontend
-   build needs `ASDF_NODEJS_VERSION` (or `-DSD_SERVER_BUILD_FRONTEND=OFF`).
-3. **The ComfyUI node's flags.** Master prefers `--backend diffusion=metal,te=cpu`; the
+1. **The ComfyUI node's flags.** Master prefers `--backend diffusion=metal,te=cpu`; the
    node still sends `--params-backend te=cpu`, which still parses.
-4. **The device-wide free-VRAM clamp.** Master's memory manager asks the driver for the
+2. **The device-wide free-VRAM clamp.** Master's memory manager asks the driver for the
    *device-wide* free memory, so another client on the card (ComfyUI's torch allocator, a
    browser) counts against it and the engine starts evicting and re-reading weights. The
    measurement above was taken with the card to ourselves; with a resident client the port
    is slower again. An explicit override (the engine already has `--max-vram`) is the way
    out.
-5. **More model coverage.** Only Qwen-Image 2.1 and MOSS-Image SFT were rendered on this
+3. **More model coverage.** Only Qwen-Image 2.1 and MOSS-Image SFT were rendered on this
    port. SDXL, Flux, Z-Image and the video models are unverified.
+
+Done on this branch:
+
+- **The server builds with the engine.** `scripts/build-engines.sh` now builds `sd-server`
+  next to `sd-cli`. Its web UI is built by pnpm, and the asdf shim resolves pnpm only
+  when a node version is set, so the script exports `ASDF_NODEJS_VERSION` (override with
+  `SD_NODE_VERSION`, default 24.7.0). A machine without a usable pnpm gets the server
+  without its UI, and a frontend build that fails is retried without it rather than
+  failing the engine with it.
+- **`make-app.sh` knows the split layout.** The bundle takes the engine's `kernels/`
+  directory (one library per kernel plus the fingerprint) when the engine has it, and the
+  single `default.metallib` when it has that instead. The server is not bundled: the app
+  spawns `sd-cli` in standalone mode, and the ComfyUI plugin runs the server from the
+  engine build.
+
 
 ## Reproduction
 

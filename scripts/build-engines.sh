@@ -410,15 +410,37 @@ build_image_engine() {
     # stable sd-cli and sd-server keep their own metallib while the port is iterated on.
     local bdir="${SD_BUILD_DIR:-build-static}"
     reset_stale_cmake_cache "$bdir"
-    cmake -B "$bdir" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DSD_METAL=ON \
-        -DGGML_METAL_EMBED_LIBRARY=ON \
-        -DGGML_NATIVE=OFF \
-        "${isa[@]}" \
-        -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+    # The server carries the web UI, which pnpm builds. The asdf shim resolves pnpm only
+    # when a node version is set, and a machine without pnpm still gets a server: the one
+    # without its UI, which is the API the ComfyUI plugin talks to.
+    local node_version="${SD_NODE_VERSION:-24.7.0}"
+    local frontend="ON"
+    if ! ( export ASDF_NODEJS_VERSION="$node_version"; pnpm --version ) >/dev/null 2>&1; then
+        frontend="OFF"
+        echo "WARNING: pnpm is not usable; the server builds without its web UI" >&2
+    fi
+    local cmake_flags=(
+        -DCMAKE_BUILD_TYPE=Release
+        -DSD_METAL=ON
+        -DGGML_METAL_EMBED_LIBRARY=ON
+        -DGGML_NATIVE=OFF
+        "${isa[@]}"
+        -DCMAKE_OSX_ARCHITECTURES="$ARCH"
         -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
+    )
+    cmake -B "$bdir" "${cmake_flags[@]}" -DSD_SERVER_BUILD_FRONTEND="$frontend"
     cmake --build "$bdir" --config Release -j "$(sysctl -n hw.ncpu)" -t sd-cli
+    # The server is what the ComfyUI plugin talks to, so it ships with the engine. Its web
+    # UI is built by pnpm; when that build fails the server is rebuilt without the UI
+    # rather than the whole engine failing with it.
+    if [ "$frontend" = "ON" ]; then
+        export ASDF_NODEJS_VERSION="$node_version"
+    fi
+    if ! cmake --build "$bdir" --config Release -j "$(sysctl -n hw.ncpu)" -t sd-server; then
+        echo "WARNING: the server build failed; retrying without its web UI" >&2
+        cmake -B "$bdir" "${cmake_flags[@]}" -DSD_SERVER_BUILD_FRONTEND=OFF
+        cmake --build "$bdir" --config Release -j "$(sysctl -n hw.ncpu)" -t sd-server
+    fi
 
     # One library per kernel source, the same layout the runtime loads from bin/kernels:
     # the embed is per kind now, so the single merged default.metallib was never used.
@@ -444,6 +466,9 @@ build_image_engine() {
         fi
         rm -f "$kernels"/*.air
         if [ "$ok" = 1 ]; then
+            # the engine before the ggml split shipped one default.metallib; this one reads
+            # the per-kind libraries, so a leftover of the old layout only confuses
+            rm -f "$bdir/bin/default.metallib"
             echo "precompiled $(ls "$kernels" | wc -l | tr -d ' ') metal libraries ($(du -sh "$kernels" | cut -f1))"
         else
             rm -rf "$kernels"
@@ -452,7 +477,7 @@ build_image_engine() {
             METAL_PRECOMPILE=0
         fi
     fi
-    strip_binaries "$bdir/bin/sd-cli"
+    strip_binaries "$bdir/bin/sd-cli" "$bdir/bin/sd-server"
     echo "image engine ready at $PWD/$bdir/bin (arch: $ARCH)"
     cd "$ROOT"
 }
