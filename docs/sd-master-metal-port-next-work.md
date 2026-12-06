@@ -102,7 +102,7 @@ and WHT caches). The rest are the portable ones:
 | llama patch | what the image engine lacks | what it takes |
 |---|---|---|
 | `0082` (PR #173) the wave64 mul_mat allowlist | the type gate that keeps a wave64 card from building a pipeline that does not exist | ported here, see below |
-| `0079` the mxfp4 value table on AMD | the image tree's wave32 mxfp4 mat-vec reads the value table from a device constant and returns `inf` on this card (the 20 `mxfp4` failures of the backend suite) | llama's fix is a pipeline constant the image tree's kernels do not have; it needs the kernel ported, not the patch cherry-picked |
+| `0079` the mxfp4 value table on AMD | the image tree's wave32 mxfp4 mat-vec kept the value table in a threadgroup memory the host never reserved, so the table was written outside the buffer and the mat-vec returned `inf` on this card (the 20 `mxfp4` failures of the backend suite) | ported here: the host reserves the memory for the table, see below |
 | `0087` the discrete-GPU query | an exported backend proc the app uses for its live-VRAM report | the image engine picks its device itself, so it has no user |
 | `0007` the wave64 mul_mat_id kernel | the batched wave64 mat-mat with ids | only MoE runs `mul_mat_id`; the image tree has the wave64 mat-vec ids kernel, so the port refuses the op instead of aborting on a missing pipeline |
 
@@ -138,6 +138,69 @@ batched wave64 mat-mat ids kernel that llama carries in `mul_mm_w64.metal`, so a
 the op would be the abort the patch exists to prevent. This card is wave32, so the
 wave64 branch is never reached here and nothing changes for it.
 
+### The mxfp4 value table in the image engine
+
+The image tree's mxfp4 mat-vec copies the sixteen values of the lookup table into the
+threadgroup memory and reads them back per weight nibble:
+
+```metal
+threadgroup float * shmem_f32 = (threadgroup float *) shmem;
+shmem_f32[tiisg] = kvalues_mxfp4_f[tiisg%16];
+```
+
+The host never reserved that memory. `ggml_metal_library_get_pipeline_mul_mv` sets
+`smem` for every type that needs it (the reduction buffer of the q8_0 mat-vec, the
+trit table, the k-quant headers), and the MXFP4 case set none, so the pipeline got a
+threadgroup memory of length 0: the sixteen writes landed outside the buffer, the table
+came back as whatever was there, and every mxfp4 matmul returned `inf`. The backend
+suite showed it as 20 `MUL_MAT` cases failing with `ERR = inf > 0.0005`.
+
+llama's tree carries the reservation (`smem = 32*sizeof(float)` in the MXFP4 case).
+Its upstream replaced the table with a bit trick and ToshLLM's `0079` puts the table
+back for discrete AMD cards, where the trick is slower; the image tree's ggml is older
+and kept the table without the reservation that goes with it.
+
+The port is that one line in the host: the pipeline reserves the memory the kernel
+writes the table into. With it the suite goes from **2536/2556** to **2556/2556**, and
+the mxfp4 cases pass: the same tree, the same seed, one line apart.
+
+## What upstream has for this card
+
+A sweep of the upstream pull requests (llama.cpp, ggml, stable-diffusion.cpp) for AMD
+Metal work turns up two families, and neither is kernel work for this card:
+
+- **Kernel work for a card with no matrix unit**: there is almost none upstream. The
+  one upstream kernel written for such a card is llama.cpp #19554 (a scalar flash
+  attention, closed unmerged). Everything else upstream targets Apple silicon.
+- **Discrete-GPU correctness**: a card that is not the system's memory needs the host to
+  stop sharing buffers with it, to stop the driver from running commands concurrently,
+  and to align the host ranges it wraps. That is where the upstream work is, and
+  `patches/image-metal/` carries **none** of it.
+
+| upstream PR | what it does | state |
+|---|---|---|
+| llama.cpp #19567 | disables the concurrent dispatch on a discrete AMD card (its L2 does not sync with the buffer barrier, which shows as stale reads) and fixes the range the memset passes | closed |
+| llama.cpp #19527 | managed storage for the buffer allocations plus a sync after every CPU write: 5.3 → 60.4 t/s on a Radeon Pro 5300M | open |
+| llama.cpp #20615 | the buffer allocation for discrete GPUs, where a host pointer is not addressable | closed |
+| llama.cpp #29814 | page-aligns the host range it wraps, which the assert rejected otherwise | open |
+| llama.cpp #28568 | one backend device per physical GPU (tested on an RX 6900 XT eGPU) and the same concurrency disable | open |
+| llama.cpp #33629 | ten lines that fix two AMD shader compiler faults (a `vec<half,8>` copy in CONCAT, a quant block copy in TIMESTEP_EMBEDDING) that silently give wrong answers | open |
+| llama.cpp #32542 | CONV_2D split-K with its reduce kernel: the path a card without a tensor core takes | merged |
+| llama.cpp #19554 | a scalar flash attention for cards without a matrix unit | closed |
+| llama.cpp #19600 | takes the mat-vec ext path for large n on cards without a matrix unit | open |
+| llama.cpp #33175 | checks every node of a fusion group before allowing a concurrent dispatch | merged |
+| toshllm #217 | the reclaimable VRAM accounting of a discrete card (`ggml_metal_vram_stats`) | open |
+
+No upstream PR targets RDNA2 in Metal: every RDNA-titled pull request is HIP, Vulkan or
+CUDA. The two that name a card of this family are #28568 (RX 6900 XT) and #21177 (Radeon
+Pro W6900X). And the wave64 family (Polaris, Vega, GCN) does not apply here at all: this
+card is wave32 with a simdgroup reduction and no matrix unit, so `patches/llama/metal/`
+is mostly work for a card this machine does not have.
+
+The first thing worth porting from that table is the discrete-GPU correctness family
+(#19567, #19527, #20615, #29814): it is where wrong answers and the stalls come from on
+a card like this one, and none of it is in the image engine's series yet.
+
 ## Measurements
 
 Same machine, same models, same seed (7), the stable engine and the ported engine one
@@ -165,17 +228,21 @@ the session that produced this file).
 After the PR #173 port the same two renders take **17.05 s** (Qwen, 8 steps at 512×512)
 and **193.22 s** (MOSS, 20 steps at 1024×1024): the same numbers within the run-to-run
 noise, and both images are correct (`/tmp/wave64-qwen.png`, `/tmp/wave64-moss.png`).
+After the mxfp4 port the same two renders take **16.93 s** and **195.95 s**, with the
+same images (`/tmp/mxfp4-qwen2.png`, `/tmp/mxfp4-moss.png`): the port changes one
+pipeline's memory reservation, so the timings cannot move.
 
 `./scripts/test-amd-metal-port.sh` passes: the series applies to the pinned ggml, the
 function constants do not collide, the dispatch gate matches the support check, and the
 ggml-level API the Metal side calls is declared.
 
 The ggml backend suite of the ported ggml (`test-backend-ops -b MTL0`) reports
-**2536/2556** MUL_MAT cases passing; the 20 failures are all `mxfp4`, a format the card
-has no hardware for. Every bf16 case passes, which matters because the port emulates
-bf16 (`bf16e`) on a card whose Metal has the type but no arithmetic. The same suite
-after the PR #173 port reports the same **2536/2556** for MUL_MAT (the same 20 `mxfp4`
-failures) and **3/3 backends passing** for MUL_MAT_ID.
+**2556/2556** MUL_MAT cases passing. Before the mxfp4 port it was **2536/2556**, the 20
+failures all `mxfp4` with the result `inf` (the table the kernel reads back was never
+reserved, see above). Every bf16 case passes, which matters because the port emulates
+bf16 (`bf16e`) on a card whose Metal has the type but no arithmetic. The MUL_MAT_ID
+suite reports **3/3 backends passing**: the image tree refuses `mxfp4` for that op (the
+Metal compiler faults on the expert GEMM) and runs it on the host.
 
 ## What a ship into the next tag still needs
 
@@ -209,6 +276,11 @@ Done on this branch:
   because this tree has no batched wave64 mat-mat ids kernel. The series was regenerated
   against the pinned ggml and the round trip (apply from the pin → byte-identical tree)
   holds.
+- **The mxfp4 value table has its memory (llama's `0079`).** The host reserves the
+  threadgroup memory the mxfp4 mat-vec writes its lookup table into, which the image
+  tree's ggml never did. The backend suite goes from 2536/2556 to 2556/2556 MUL_MAT
+  cases, the 20 `mxfp4` failures (`ERR = inf`) are gone, and the series was regenerated
+  with the round trip holding.
 
 
 ## Reproduction
