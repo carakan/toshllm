@@ -231,9 +231,9 @@ Metal work turns up two families, and neither is kernel work for this card:
 | llama.cpp #29814 | page-aligns the host range it wraps, which the assert rejected otherwise | open |
 | llama.cpp #28568 | one backend device per physical GPU (tested on an RX 6900 XT eGPU) and the same concurrency disable | open |
 | llama.cpp #33629 | ten lines that fix two AMD shader compiler faults (a `vec<half,8>` copy in CONCAT, a quant block copy in TIMESTEP_EMBEDDING) that silently give wrong answers | open |
-| llama.cpp #32542 | CONV_2D split-K with its reduce kernel: the path a card without a tensor core takes | merged |
-| llama.cpp #19554 | a scalar flash attention for cards without a matrix unit | closed |
-| llama.cpp #19600 | takes the mat-vec ext path for large n on cards without a matrix unit | open |
+| llama.cpp #32542 | CONV_2D split-K with its reduce kernel: the path a card without a tensor core takes | merged, nothing to split here (see below) |
+| llama.cpp #19554 | a scalar flash attention for cards without a matrix unit | closed, this tree has a fuller one (see below) |
+| llama.cpp #19600 | takes the mat-vec ext path for large n on cards without a matrix unit | open, and it costs here (see below) |
 | llama.cpp #33175 | checks every node of a fusion group before allowing a concurrent dispatch | merged |
 | toshllm #217 | the reclaimable VRAM accounting of a discrete card (`ggml_metal_vram_stats`) | open |
 
@@ -246,6 +246,31 @@ is mostly work for a card this machine does not have.
 The first thing worth porting from that table is the discrete-GPU correctness family
 (#19567, #19527, #20615, #29814): it is where wrong answers and the stalls come from on
 a card like this one, and none of it is in the image engine's series yet.
+
+### The three kernel candidates, measured
+
+The three upstream pull requests that touch kernels were tried one by one on this tree:
+
+- **#32542 (CONV_2D split-K) has nothing to split.** The split is over the K axis of
+  `kernel_conv_2d_mm`, and this tree has no such kernel: its `conv.metal` carries the
+  direct `kernel_conv_2d` and the tiled depthwise one. The matmul-shaped convolution is
+  a newer upstream feature (the one the "M5" tensor path rides on), so porting the
+  split means porting that feature first, which is a different piece of work.
+- **#19554 (the scalar flash attention) is already covered, and then some.** The
+  upstream change adds one scalar kernel for cards without a matrix unit and only for
+  the head sizes 64, 128 and 256 (it asserts on anything else). This tree's port
+  already has a whole AMD family: `kernel_flash_attn_ext_vec_amd`,
+  `kernel_flash_attn_ext_tile_amd` and `kernel_flash_attn_ext_pf_amd`, the wave64
+  twins in `fa_w64.metal`, and the head-size guard that keeps the unsupported widths
+  off the card.
+- **#19600 (the ext path for large n) costs 16 % here.** The change lifts the ext
+  path's column bound on a card without a matrix unit. Applied to this tree, the
+  Qwen-Image 2.1 render at 768×768 goes from **42.60 s to 49.42 s** (same seed, same
+  models, same prompt) and the image changes. The reason is that this tree has the
+  manual tiled matmul for large n (the port's own work), so the ext path is not the
+  only option here; upstream needs the ext path because the llama tree has neither a
+  matrix unit nor a manual matmul. The change was measured, reverted, and the tree is
+  back to 42.50 s with the same image.
 
 ## Measurements
 
