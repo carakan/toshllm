@@ -229,12 +229,12 @@ Metal work turns up two families, and neither is kernel work for this card:
 | llama.cpp #19527 | managed storage for the buffer allocations plus a sync after every CPU write: 5.3 → 60.4 t/s on a Radeon Pro 5300M | open |
 | llama.cpp #20615 | the buffer allocation for discrete GPUs, where a host pointer is not addressable | closed |
 | llama.cpp #29814 | page-aligns the host range it wraps, which the assert rejected otherwise | open |
-| llama.cpp #28568 | one backend device per physical GPU (tested on an RX 6900 XT eGPU) and the same concurrency disable | open |
+| llama.cpp #28568 | one backend device per physical GPU (tested on an RX 6900 XT eGPU) and the same concurrency disable | open, but this tree already has all of it (see below) |
 | llama.cpp #33629 | ten lines that fix two AMD shader compiler faults (a `vec<half,8>` copy in CONCAT, a quant block copy in TIMESTEP_EMBEDDING) that silently give wrong answers | open |
 | llama.cpp #32542 | CONV_2D split-K with its reduce kernel: the path a card without a tensor core takes | merged, nothing to split here (see below) |
 | llama.cpp #19554 | a scalar flash attention for cards without a matrix unit | closed, this tree has a fuller one (see below) |
 | llama.cpp #19600 | takes the mat-vec ext path for large n on cards without a matrix unit | open, and it costs here (see below) |
-| llama.cpp #33175 | checks every node of a fusion group before allowing a concurrent dispatch | merged |
+| llama.cpp #33175 | checks every node of a fusion group before allowing a concurrent dispatch | merged, and ported here (see below) |
 | toshllm #217 | the reclaimable VRAM accounting of a discrete card (`ggml_metal_vram_stats`) | open |
 
 No upstream PR targets RDNA2 in Metal: every RDNA-titled pull request is HIP, Vulkan or
@@ -247,7 +247,7 @@ The first thing worth porting from that table is the discrete-GPU correctness fa
 (#19567, #19527, #20615, #29814): it is where wrong answers and the stalls come from on
 a card like this one, and none of it is in the image engine's series yet.
 
-### The three kernel candidates, measured
+### The upstream candidates, measured
 
 The three upstream pull requests that touch kernels were tried one by one on this tree:
 
@@ -271,6 +271,32 @@ The three upstream pull requests that touch kernels were tried one by one on thi
   only option here; upstream needs the ext path because the llama tree has neither a
   matrix unit nor a manual matmul. The change was measured, reverted, and the tree is
   back to 42.50 s with the same image.
+- **#33175 (the fusion concurrency check) is ported.** The image tree had the same
+  code as upstream did before the change: when a node starts a fusion group, the
+  concurrency decision only looked at the **last** node of the group, while every
+  node of a group contributes sources and destinations. The port checks all of them
+  now, the way upstream does (the five lines are the upstream ones verbatim). It is
+  free here: the Qwen-Image 2.1 render at 512×512 takes **17.30 s and 17.32 s** with
+  the check and **17.26 s and 17.33 s** without it, and all four renders are
+  byte-identical (the check only decides whether a memory barrier goes between the
+  nodes of a group, never what the kernels compute). It matters wherever the
+  concurrent dispatch runs: this card keeps it off (the port gates it on unified
+  memory, and an AMD card has none), but the fused groups go through the same path.
+- **#28568 (one backend device per physical GPU) has nothing left to bring.** Its
+  three parts are in the image tree already, in the port's own form:
+  - the concurrent dispatch is off on a non-Apple GPU — the port gates it on
+    `has_unified_memory` (an AMD card reports false), where upstream guesses from
+    `gpu_family == 0`;
+  - a copy between two devices falls back to the host staging path — both
+    `ggml_metal_cpy_tensor_async_ex` and `ggml_metal_buffer_cpy_tensor` already
+    check the device and stage through the host;
+  - the device selection already prefers the discrete GPU
+    (`ggml_metal_device_default_discrete`), and the multi-GPU case is reachable
+    through `GGML_METAL_DEVICE_INDEX`, `GGML_METAL_DEVICES` and
+    `GGML_METAL_DEVICE_LIST`, which map a slot to a physical GPU.
+
+  For the image engine, which runs on one GPU, the upstream change would only add
+  the Intel iGPU to the registry as a second device.
 
 ## Measurements
 
