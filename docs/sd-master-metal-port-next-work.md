@@ -1,0 +1,179 @@
+# The AMD Metal port on current upstream — state, measurements and what a ship needs
+
+Branch `port/amd-metal-tahoe`, written 2026-12-06. Every number below was measured on
+this machine with the binaries named in the command.
+
+## The machine
+
+| | |
+|---|---|
+| host | Intel Core i9-10900 (Mac Pro), x86_64, macOS 26.7.3 (Tahoe), Darwin 25.6.0 |
+| GPU | AMD Radeon RX 6800 XT, 16 GB, Metal 3 (`MTLGPUFamilyMetal3`), exposed as `MTL0` |
+| engine arch | x86_64 Mach-O, single slice (the build script's `ARCH` defaults to `uname -m`) |
+| Metal | Apple's Metal 3 shim over the AMD driver: 32-lane SIMD groups, **no** SIMD-group matrix unit, `has_bfloat = true` but no bfloat arithmetic |
+
+Two facts drive every AMD-specific decision in the port: the card has **no matrix unit**
+(so the matmul runs the port's manual GEMM) and Metal's bfloat **type exists but cannot
+be computed** (so bf16 weights go through the port's hand-written `bf16e` widening).
+
+## What the branch is
+
+The image engine takes upstream stable-diffusion.cpp master whole and carries the AMD
+Metal backend as a patch series on top of it.
+
+| pin | value |
+|---|---|
+| `SD_COMMIT` | `da1c031` — stable-diffusion.cpp master (1202 commits, 97 ahead of the previous port) |
+| `GGML_COMMIT` | `5db9ef67` — the ggml commit master's own submodule points at (leejet/ggml, branch `sd.cpp`) |
+| llama.cpp / whisper.cpp | unchanged (`b1b770d` / `371b5a7`) |
+
+The ggml Metal backend has not changed between `eeda9ec` (the previous port's ggml) and
+`5db9ef67`: four commits in between, none of them in `ggml/src/ggml-metal`. The AMD
+kernels therefore carried over unchanged; only the *engine* side had to be redone.
+
+Patch layout:
+
+| series | applied from | content |
+|---|---|---|
+| `patches/image-metal/0001-ggml-core-and-ops.patch` | `vendor/stable-diffusion.cpp/ggml` | the ggml-level types and ops the backend needs |
+| `patches/image-metal/0002-metal-kernels.patch` | same | `ggml/src/ggml-metal/kernels/` — the AMD kernels in upstream's split layout |
+| `patches/image-metal/0003-metal-host.patch` | same | `ggml/src/ggml-metal/*.cpp\|.m\|.h` — host side, dispatch, function constants |
+| `patches/image/0050,0051,0053,0057,0059,0060,0061,0073,0074,0075,0077` | engine root | the engine-side features and fixes, re-cut against master |
+
+The engine builds beside the stable one, so both can be compared:
+
+```sh
+SD_BUILD_DIR=build-static-next SKIP_LLAMA=1 SKIP_WHISPER=1 ./scripts/build-engines.sh
+#   stable engine: vendor/stable-diffusion.cpp/build-static/bin/sd-cli
+#   ported engine: vendor/stable-diffusion.cpp/build-static-next/bin/sd-cli
+```
+
+The ported engine loads its kernels from `build-static-next/bin/kernels/*.metallib` (43
+libraries) and not from a single `default.metallib`: that is upstream's split layout.
+
+## What had to change against master
+
+Master replaced the procedural pipeline (`src/pipeline/diffusion_engine.cpp`,
+`src/pipeline/image.cpp`, `src/pipeline/video.cpp`, the class `StableDiffusionGGML`) with
+the DGL template architecture (`src/dgl/`, `src/api/templates/*.dgl`). Three of the
+engine-side patches had no home left and were retired:
+
+| retired | why |
+|---|---|
+| `0049` free the diffusion weights before the decode | its call site was `src/pipeline/image.cpp`; the templates have no such hook. The weight store now unregisters a component's tensors under the residency manager (`ModelManager::unregister_param_tensors`), which is the mechanism the patch wanted |
+| `0052` promote bf16 weights on a device without bfloat | its hook was `StableDiffusionGGML::init`, a class master no longer has. This device reports `has bfloat = true` and the promotion never ran here |
+| `0076` oversubscribe the last resort | master's capacity check now continues with the backend allocation when the budget allows it, which is what the patch did by hand |
+
+Four more were re-cut against master's code: `0050` (the VAE tile yield moved to
+`report_tile_progress`), `0051` (the loader's `pread` path), `0075` (the one-token prompt
+guard moved to `src/conditioning/llm_conditioner.cpp`), `0077` (the INT8 scalar-dot kernel
+for a device with no matrix unit, re-anchored on the current `src/core/metal/int8.mm`).
+
+## The bug this port found
+
+The AMD port's transpose copy (`kernel_cpy_transpose_f32`, in `0003`) tiles a strided
+f32 view through threadgroup memory. Its gate only asked for a contiguous destination and
+a source whose dim-0 stride is larger than its dim-1 stride — which a *contiguous* source
+also satisfies. The kernel walks the destination with the **source's** logical shape, so
+when the destination had other dimensions (a copy that reshapes, as the flux2/MOSS model
+does) it wrote the elements by (i0, i1) instead of linearly: the render came out as noise.
+
+The fix is one line in the gate — the two shapes have to agree:
+
+```c
+ne0 == ne00 && ne1 == ne01 && ne2 == ne02 && ne3 == ne03 &&
+```
+
+The symptom was MOSS-Image SFT rendering pure noise on the GPU while the same engine on
+the CPU rendered a correct image, and it disappeared with `TOSH_CPY_TRANSPOSE_DISABLE=1`.
+The gate now rejects the reshape, and the general copy path handles it.
+
+## Measurements
+
+Same machine, same models, same seed (7), the stable engine and the ported engine one
+after the other with nothing else on the card.
+
+**Qwen-Image 2.1 Turbo AD-Q5_K**, VAE bf16, text encoder AD-Q4_K on the CPU, 8 steps,
+512×512:
+
+| engine | sampling | wall |
+|---|---|---|
+| stable (`e7b7ec6` + cherry-picks) | 22.69 s | 26.63 s |
+| port (`da1c031` + the AMD series) | 18.21 s | **23.92 s** |
+
+**MOSS-Image SFT Q4_K**, FLUX.2 small VAE, Qwen3.5 9B encoder on the CPU, 20 steps,
+1024×1024:
+
+| engine | sampling | wall |
+|---|---|---|
+| stable | 259.83 s | 261.12 s |
+| port | 192.87 s | **207.01 s** |
+
+Both renders are correct images (`/tmp/final-qwen-512.png`, `/tmp/final-moss-1024.png` in
+the session that produced this file).
+
+`./scripts/test-amd-metal-port.sh` passes: the series applies to the pinned ggml, the
+function constants do not collide, the dispatch gate matches the support check, and the
+ggml-level API the Metal side calls is declared.
+
+The ggml backend suite of the ported ggml (`test-backend-ops -b MTL0`) reports
+**2536/2556** MUL_MAT cases passing; the 20 failures are all `mxfp4`, a format the card
+has no hardware for. Every bf16 case passes, which matters because the port emulates
+bf16 (`bf16e`) on a card whose Metal has the type but no arithmetic.
+
+## What a ship into the next tag still needs
+
+1. **`make-app.sh` for the split layout.** It requires `bin-image/default.metallib` and
+   copies only `sd-cli`; this engine loads `bin-image/kernels/*.metallib` and reads no
+   `default.metallib`.
+2. **`sd-server` in the build.** `-t sd-cli` is the only target the script builds, so the
+   server the ComfyUI plugin talks to is still the old hand-built binary. The frontend
+   build needs `ASDF_NODEJS_VERSION` (or `-DSD_SERVER_BUILD_FRONTEND=OFF`).
+3. **The ComfyUI node's flags.** Master prefers `--backend diffusion=metal,te=cpu`; the
+   node still sends `--params-backend te=cpu`, which still parses.
+4. **The device-wide free-VRAM clamp.** Master's memory manager asks the driver for the
+   *device-wide* free memory, so another client on the card (ComfyUI's torch allocator, a
+   browser) counts against it and the engine starts evicting and re-reading weights. The
+   measurement above was taken with the card to ourselves; with a resident client the port
+   is slower again. An explicit override (the engine already has `--max-vram`) is the way
+   out.
+5. **More model coverage.** Only Qwen-Image 2.1 and MOSS-Image SFT were rendered on this
+   port. SDXL, Flux, Z-Image and the video models are unverified.
+
+## Reproduction
+
+```sh
+# build the ported engine beside the stable one
+cd ~/development/toshllm
+SD_BUILD_DIR=build-static-next SKIP_LLAMA=1 SKIP_WHISPER=1 ./scripts/build-engines.sh
+
+# Qwen-Image 2.1
+M=/Volumes/Sdiffusion/python/stable-diffusion-webui/models
+vendor/stable-diffusion.cpp/build-static-next/bin/sd-cli \
+  --diffusion-model $M/Stable-diffusion/QwenImage/Turbo/Qwen-Image-2.1-Turbo-AD-Q5_K.gguf \
+  --vae $M/VAE/qwen_image_2.1_vae_bf16.safetensors \
+  --llm $M/text_encoder/Qwen-Image-2.1-Turbo-Uncensored-AD-Q4_K.gguf \
+  --params-backend te=cpu --flash-attn off,diffusion=on \
+  -p "a red fox in snow, studio photo" --steps 8 -W 512 -H 512 --seed 7 -o /tmp/qwen.png
+
+# MOSS-Image SFT
+vendor/stable-diffusion.cpp/build-static-next/bin/sd-cli \
+  --diffusion-model $M/Stable-diffusion/MOSSImage/MOSS-Image-SFT-Q4_K.gguf \
+  --vae $M/VAE/flux2-vae_small.safetensors \
+  --llm $M/text_encoder/Qwen3.5-9B-Q4_K_M.gguf \
+  --tokenizer $M/text_encoder/tokenizer_qwen3.5.json \
+  --params-backend te=cpu \
+  -p "a festival dancer in a white bowler hat, smiling warmly at the camera" \
+  --steps 20 --cfg-scale 3.0 -W 1024 -H 1024 --seed 7 -o /tmp/moss.png
+
+# port integrity
+./scripts/test-amd-metal-port.sh
+```
+
+## Risks
+
+- The vendor tree is the source of the patches: a hand edit there must be folded back
+  into `patches/image-metal/` before the next build, or the next build loses it.
+- The series is cut against `5db9ef67`; a ggml bump needs the three patches re-cut (the
+  regen is mechanical: apply the series, edit the tree, `git diff` the same file set).
+- The engine-side patches are cut against `da1c031` and master moves fast.

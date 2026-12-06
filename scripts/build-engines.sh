@@ -34,13 +34,13 @@ WHISPER_COMMIT="${WHISPER_COMMIT:-371b5a7561823ab2bb32142d2751e35e7534727b}" # w
 # next bump that cannot take master whole. Master's API refactor #2365 (opaque
 # sd_opt_t/sd_result_t) does not touch this app: ToshLLM and the ComfyUI node spawn
 # sd-cli, whose modes survive as strings.
-SD_COMMIT="${SD_COMMIT:-532d2c15c430a785a712b2d94281f04e733008a4}"   # stable-diffusion.cpp master
+SD_COMMIT="${SD_COMMIT:-da1c031c0b1b0d3c4ee1a8fdfaa124be8eb8c723}"   # stable-diffusion.cpp master
 SD_CHERRY_PICKS="${SD_CHERRY_PICKS:-}"
 # The image engine takes the ggml commit its Metal port targets, which is sd.cpp
 # master's own submodule pin (leejet/ggml): the two are kept together so the port
 # and the engine code agree. Never a ggml-org commit here: GGML_GLU_OP_SITU, which
 # ggml_extend.cpp hard-calls, exists only in leejet's fork.
-GGML_COMMIT="${GGML_COMMIT:-eeda9ec48fc84a3df0bb9dcc19ae9053075a2539}"
+GGML_COMMIT="${GGML_COMMIT:-5db9ef67837ac4595b7d1470ef8070bf6c69b0f3}"
 ARCH="${ARCH:-$(uname -m)}"
 DEPLOYMENT_TARGET="14.0"        # same floor as the app (Package.swift)
 if [ "$ARCH" = "universal" ]; then
@@ -354,16 +354,17 @@ build_image_engine() {
     git apply --include='ggml/src/ggml-metal/*' -p1 "$ROOT/patches/image/0073-image-metal-alloc-null-check.patch"
     git apply --include='ggml/src/ggml-metal/*' -p1 "$ROOT/patches/image/0074-image-metal-fa-kv-guards.patch"
     # sd.cpp core (outside the ggml submodule).
-    git apply -p1 "$ROOT/patches/image/0049-image-free-diffusion-before-video-decode.patch"
     # Yield between VAE tiles to keep the desktop responsive.
     git apply -p1 "$ROOT/patches/image/0050-image-vae-tile-yield.patch"
     # Read tensors with pread: stdio refills 4 KiB at a time and the load ran at a tenth
     # of what the disk gives.
     git apply -p1 "$ROOT/patches/image/0051-image-loader-pread.patch"
-    # Convert bf16 weights on load when the device has no bfloat: the Metal backend
-    # rejects every op that touches them, and a weight already placed in the device
-    # buffer aborts the load instead of falling back.
-    git apply -p1 "$ROOT/patches/image/0052-image-bf16-promote-without-bfloat.patch"
+    # Two engine-side patches of the earlier port are retired here: the free-the-diffusion-
+    # weights-before-the-decode one (0049) had no home left, because master replaced the
+    # procedural pipeline with the DGL templates and the weight store now unregisters a
+    # component's tensors under the residency manager; and the bf16-promote one (0052) whose
+    # hook was StableDiffusionGGML::init, a class master no longer has. This device reports
+    # bfloat support, so the promotion never ran here anyway.
     # Cast an f16 weight to f32 before adding a LoRA diff: the diff is f32, Metal wants both
     # operands in one type, and a weight in private VRAM cannot fall back to the CPU for the add.
     git apply -p1 "$ROOT/patches/image/0053-image-lora-f16-weight-cast.patch"
@@ -382,10 +383,8 @@ build_image_engine() {
     # A one-token prompt comes back with its sequence dimension squeezed out, and the
     # prompt-template asserts read the one-dimensional result as zero columns.
     git apply -p1 "$ROOT/patches/image/0075-image-short-prompt-dims.patch"
-    # The residency refactor's capacity check fails a segment when system-wide free VRAM
-    # is short; the engine before it allocated anyway and macOS paged. Restore that as
-    # the last resort so a mostly-held card renders (slower) instead of erroring.
-    git apply -p1 "$ROOT/patches/image/0076-image-memory-oversubscribe-fallback.patch"
+    # The oversubscribe fallback (0076) is retired: master's capacity check now continues with
+    # the backend allocation when the budget allows it, which is what the patch did by hand.
     # INT8 tensorwise/convrot reaches a discrete AMD GPU: the SIMD-group matrix kernel needs a
     # matrix unit this device does not have, so the tile runs as scalar dot products instead,
     # and the Apple7 stand-in for "has a matrix unit" no longer keeps the backend out.

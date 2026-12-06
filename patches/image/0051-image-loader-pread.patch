@@ -1,5 +1,5 @@
 diff --git a/src/model_loader.cpp b/src/model_loader.cpp
-index bc6265f..199a175 100644
+index 442bd12..72ce504 100644
 --- a/src/model_loader.cpp
 +++ b/src/model_loader.cpp
 @@ -18,2 +18,5 @@
@@ -7,8 +7,8 @@ index bc6265f..199a175 100644
 +#include <fcntl.h>
 +#include <unistd.h>
 +
- #include "core/util.h"
-@@ -1159,3 +1162,12 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
+ #include "core/file_access.h"
+@@ -1232,3 +1235,12 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
              workers.emplace_back([&, file_path, is_zip]() {
 -                std::ifstream file;
 +                // pread, not ifstream: stdio refills in st_blksize units (4 KiB here), which
@@ -22,14 +22,14 @@ index bc6265f..199a175 100644
 +                    }
 +                } posix_file;
                  zip_t* zip = nullptr;
-@@ -1169,4 +1181,4 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
+@@ -1242,4 +1254,4 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
                  } else if (!mmapped) {
 -                    file.open(std::filesystem::u8path(file_path), std::ios::binary);
 -                    if (!file.is_open()) {
 +                    posix_file.fd = open(file_path.c_str(), O_RDONLY);
 +                    if (posix_file.fd < 0) {
                          LOG_ERROR("failed to open '%s'", file_path.c_str());
-@@ -1269,7 +1281,13 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
+@@ -1336,7 +1348,13 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb,
                          } else {
 -                            file.seekg(tensor_storage.offset);
 -                            file.read(buf, n);

@@ -1,8 +1,8 @@
 diff --git a/src/core/metal/int8.metal b/src/core/metal/int8.metal
-index 41f4a32..3cc5ed5 100644
+index 8742a5a..7c08f90 100644
 --- a/src/core/metal/int8.metal
 +++ b/src/core/metal/int8.metal
-@@ -143 +143,43 @@ kernel void sd_i8_multiply(device const char* weight [[buffer(0)]],
+@@ -255 +255,43 @@ kernel void sd_i8_multiply(device const char* weight [[buffer(0)]],
  }
 +
 +kernel void sd_i8_multiply_amd(device const char* weight [[buffer(0)]],
@@ -47,24 +47,24 @@ index 41f4a32..3cc5ed5 100644
 +    }
 +}
 diff --git a/src/core/metal/int8.mm b/src/core/metal/int8.mm
-index 1fb2d56..fb40086 100644
+index fe62ed2..7590bd7 100644
 --- a/src/core/metal/int8.mm
 +++ b/src/core/metal/int8.mm
-@@ -17,2 +17,3 @@ namespace sd_metal {
+@@ -18,2 +18,3 @@ namespace sd_metal {
          id<MTLComputePipelineState> multiply     = nil;
 +        id<MTLComputePipelineState> multiply_amd = nil;
          id<MTLComputePipelineState> multiply_mpp = nil;
-@@ -25,2 +26,3 @@ namespace sd_metal {
+@@ -30,2 +31,3 @@ namespace sd_metal {
              [multiply release];
 +            [multiply_amd release];
              [multiply_mpp release];
-@@ -196,3 +198,4 @@ namespace sd_metal {
+@@ -231,3 +233,4 @@ namespace sd_metal {
              id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
 -            [encoder setComputePipelineState:kernels->multiply_mpp ? kernels->multiply_mpp : kernels->multiply];
 +            [encoder setComputePipelineState:kernels->multiply_mpp ? kernels->multiply_mpp
 +                                            : kernels->multiply ? kernels->multiply : kernels->multiply_amd];
              set_buffer(encoder, w, 0);
-@@ -243,4 +246,7 @@ void sd_ggml_register_metal_i8(ggml_backend_dev_t device) {
+@@ -334,4 +337,7 @@ void sd_ggml_register_metal_i8(ggml_backend_dev_t device) {
          id<MTLDevice> metal = (id<MTLDevice>)get_device(device);
 -        if (!metal || ![metal supportsFamily:MTLGPUFamilyApple7])
 +        if (!metal)
@@ -73,14 +73,16 @@ index 1fb2d56..fb40086 100644
 +        // 32-lane SIMD group but no matrix unit, so it takes the scalar-dot kernel instead.
 +        const bool has_simdgroup_matrix = [metal supportsFamily:MTLGPUFamilyApple7];
          auto kernels               = std::make_unique<Kernels>();
-@@ -265,8 +271,15 @@ void sd_ggml_register_metal_i8(ggml_backend_dev_t device) {
-         kernels->quantize = pipeline(@"sd_i8_quantize");
--        kernels->multiply = pipeline(@"sd_i8_multiply");
+@@ -356,3 +362,7 @@ void sd_ggml_register_metal_i8(ggml_backend_dev_t device) {
+         kernels->quantize     = pipeline(@"sd_i8_quantize");
+-        kernels->multiply     = pipeline(@"sd_i8_multiply");
 +        if (has_simdgroup_matrix) {
 +            kernels->multiply = pipeline(@"sd_i8_multiply");
 +        } else {
 +            kernels->multiply_amd = pipeline(@"sd_i8_multiply_amd");
 +        }
+         kernels->decode_w4a8  = pipeline(@"sd_i8_decode_w4a8");
+@@ -362,6 +372,9 @@ void sd_ggml_register_metal_i8(ggml_backend_dev_t device) {
          [library release];
 -        if (!kernels->rotate || !kernels->quantize || !kernels->multiply ||
 -            kernels->quantize.threadExecutionWidth != 32 || kernels->multiply.threadExecutionWidth != 32 ||
@@ -93,7 +95,7 @@ index 1fb2d56..fb40086 100644
 +            (kernels->multiply && kernels->multiply.maxTotalThreadsPerThreadgroup < 128) ||
 +            (kernels->multiply_amd && kernels->multiply_amd.maxTotalThreadsPerThreadgroup < 128)) {
              NSLog(@"sd.cpp Metal INT8 pipelines unavailable: %@", error);
-@@ -277,2 +290,4 @@ void sd_ggml_register_metal_i8(ggml_backend_dev_t device) {
+@@ -372,2 +385,4 @@ void sd_ggml_register_metal_i8(ggml_backend_dev_t device) {
              NSLog(@"sd.cpp Metal INT8: using TensorOps INT8 x INT8 -> INT32");
 +        } else if (kernels->multiply_amd) {
 +            NSLog(@"sd.cpp Metal INT8: scalar-dot kernel (device has no SIMD-group matrix unit)");
