@@ -119,6 +119,9 @@ The method for a portable patch, worked out on `0082`:
 3. **Regenerate the series from the resolved tree and prove the round trip.** Commit the
    tree, cut the three patches against the pinned ggml commit (`5db9ef67`), then reset to
    the pin, apply the three patches and require the tree to come back byte-identical.
+   The cut must leave out the two engine-side patches that also touch
+   `ggml/src/ggml-metal` (the null check and the flash attention guards): the build
+   applies them after this series, so a cut that carries them applies them twice.
 4. **Build and test.** `SD_BUILD_DIR=build-static-next SKIP_LLAMA=1 SKIP_WHISPER=1
    ./scripts/build-engines.sh`, then `test-backend-ops -b MTL0 -o MUL_MAT` and
    `-o MUL_MAT_ID` on the ported ggml, then the two renders.
@@ -163,6 +166,49 @@ and kept the table without the reservation that goes with it.
 The port is that one line in the host: the pipeline reserves the memory the kernel
 writes the table into. With it the suite goes from **2536/2556** to **2556/2556**, and
 the mxfp4 cases pass: the same tree, the same seed, one line apart.
+
+### The two AMD shader compiler faults (llama.cpp #33629)
+
+Two upstream kernels give wrong answers on an AMD card because the shader compiler
+miscompiles them:
+
+- `kernel_timestep_embedding_f32` asks `args.dim % 2 != 0` whether the dimension is odd,
+  and the AMD compiler makes that true for an even dimension. The kernel then writes the
+  odd element of a row that has none, and the write lands in the next row. The condition
+  becomes `2*half_ < args.dim`, which says what it means.
+- `kernel_concat_q` copies a quantized block with `*y = *x`, a struct copy of a
+  two-byte aligned block, which the AMD compiler miscompiles. The copy goes through
+  sixteen-bit units instead.
+
+The first one is measurable. With the old condition the backend suite reports:
+
+```
+[TIMESTEP_EMBEDDING] ERR = 0.001598181 > 0.000000100 sentinel mismatch: sent_2
+  TIMESTEP_EMBEDDING(type=f32,ne_a=[2,1,1,1],dim=320,max_period=10000): FAIL
+```
+
+and with the new one the op passes on the card (same tree, same seed, one line apart).
+The quantized concat is not covered by the suite, which concatenates f32, so it lands as
+the fix it is upstream. The third hunk of the upstream change, the `vec<half,8>` copy in
+`concat_copy`, has no home here: this tree's CONCAT kernel copies element by element
+and never builds a vector copy.
+
+### What the discrete-GPU correctness family says about this tree
+
+The upstream work for a card that is not the system's memory is a correctness family
+(#19567, #19527, #20615, #29814). Measured against this tree, three of the four are
+already here and the fourth does not apply:
+
+| upstream | this tree |
+|---|---|
+| #19567 the concurrent dispatch on a discrete card | present: `ggml_metal_init` turns it off unless the device has unified memory, and `GGML_METAL_CONCURRENCY_ENABLE` forces it back on to test |
+| #19567 the range the memset passes | present: `fillBuffer` takes `NSMakeRange(bid_dst.offs, size)` |
+| #29814 the page-aligned host wrap | present and further along: `ggml_metal_device_wrap_host` keeps the wrapped host ranges in a cache, and the async paths use it |
+| #20615 the allocation for a discrete GPU | covered differently: the no-copy host buffer comes back nil when the driver refuses it, and the copy then goes through a chunked staging buffer |
+| #19527 managed storage for the buffers | not needed here, and measured to change nothing: the image engine copies the weights into device buffers when it loads them (`copy_to_backend` 0.06 s), and the render takes the same time with the shared buffers on and off (16.99 s against 17.01 s) |
+
+So the family is a llama-side change, about streaming weights over PCIe, and the image
+engine's copy at load time already does what managed storage would do.
 
 ## What upstream has for this card
 
@@ -281,6 +327,11 @@ Done on this branch:
   tree's ggml never did. The backend suite goes from 2536/2556 to 2556/2556 MUL_MAT
   cases, the 20 `mxfp4` failures (`ERR = inf`) are gone, and the series was regenerated
   with the round trip holding.
+- **The two AMD shader compiler faults are fixed (llama.cpp #33629).** The timestep
+  embedding asks whether a dimension is odd with a test the AMD compiler gets wrong,
+  and the quantized concat copies a block in one struct copy the compiler also gets
+  wrong. The timestep embedding fails the backend suite on this card without the fix
+  (a sentinel mismatch) and passes with it.
 
 
 ## Reproduction

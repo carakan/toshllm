@@ -4044,7 +4044,7 @@ index 5e4861ec..7446e867 100644
 +    }
 +}
 diff --git a/src/ggml-metal/kernels/misc.metal b/src/ggml-metal/kernels/misc.metal
-index 5dfd4a60..50b9a6f5 100644
+index 5dfd4a60..6abafd62 100644
 --- a/src/ggml-metal/kernels/misc.metal
 +++ b/src/ggml-metal/kernels/misc.metal
 @@ -11,2 +11,3 @@ kernel void kernel_argmax_f32(
@@ -4059,27 +4059,33 @@ index 5dfd4a60..50b9a6f5 100644
 -    if (ntg > N_SIMDWIDTH) {
 +    if (ntg > sgptg) {
          if (sgitg == 0) {
-@@ -541,3 +542,3 @@ template [[host_name("kernel_snake_bf16")]] kernel void kernel_snake<bfloat>(con
+@@ -388,3 +389,4 @@ kernel void kernel_timestep_embedding_f32(
+ 
+-    if (args.dim % 2 != 0 && tpitg.x == 0) {
++    // not args.dim % 2 != 0: the AMD compiler makes it true for an even dim
++    if (2*half_ < args.dim && tpitg.x == 0) {
+         embed_data[2 * half_] = 0.f;
+@@ -541,3 +543,3 @@ template [[host_name("kernel_snake_bf16")]] kernel void kernel_snake<bfloat>(con
  
 -template<int N, typename src_t>
 +template<int N, typename src_t, int NW = N_SIMDWIDTH>
  kernel void kernel_fwht(
-@@ -551,3 +552,2 @@ kernel void kernel_fwht(
+@@ -551,3 +553,2 @@ kernel void kernel_fwht(
  
 -    constexpr int NW = N_SIMDWIDTH;
      constexpr int NE = N / NW;
-@@ -601,3 +601,3 @@ kernel void kernel_fwht(
+@@ -601,3 +602,3 @@ kernel void kernel_fwht(
  // TODO: try to unroll loops
 -template<int N, int NT, typename src_t>
 +template<int N, int NT, typename src_t, int NW = N_SIMDWIDTH>
  kernel void kernel_fwht_tg(
-@@ -611,4 +611,3 @@ kernel void kernel_fwht_tg(
+@@ -611,4 +612,3 @@ kernel void kernel_fwht_tg(
  
 -    constexpr int NW = N_SIMDWIDTH;
 -    constexpr int NE = N / NT;
 +        constexpr int NE = N / NT;
  
-@@ -674,2 +673,225 @@ typedef decltype(kernel_fwht<64, half>)  kernel_fwht_f16_t;
+@@ -674,2 +674,225 @@ typedef decltype(kernel_fwht<64, half>)  kernel_fwht_f16_t;
  
 +// head regrouping [hd, nk, rep] -> [hd, rep, nk] read by the fused FWHT, fixed per model
 +constant short FC_fwht_hd  [[function_constant(FC_FWHT + 0)]];
@@ -4305,7 +4311,7 @@ index 5dfd4a60..50b9a6f5 100644
 +template [[host_name("kernel_fwht_fused_f32_512_p_w64")]]  kernel kernel_fwht_fused_t kernel_fwht_fused_f32<512,  64, true>;
 +
  template [[host_name("kernel_fwht_f32_64")]]  kernel kernel_fwht_f32_t kernel_fwht<64,  float>;
-@@ -694,2 +916,20 @@ template [[host_name("kernel_fwht_f16_8192")]] kernel kernel_fwht_f16_t kernel_f
+@@ -694,2 +917,20 @@ template [[host_name("kernel_fwht_f16_8192")]] kernel kernel_fwht_f16_t kernel_f
  
 +template [[host_name("kernel_fwht_f32_64_w64")]]  kernel kernel_fwht_f32_t kernel_fwht<64,  float, 64>;
 +template [[host_name("kernel_fwht_f32_128_w64")]] kernel kernel_fwht_f32_t kernel_fwht<128, float, 64>;
@@ -4326,7 +4332,7 @@ index 5dfd4a60..50b9a6f5 100644
 +template [[host_name("kernel_fwht_f16_8192_w64")]] kernel kernel_fwht_f16_t kernel_fwht_tg<8192, GGML_METAL_FWHT_TG_NT, half, 64>;
 +
  constant int FC_dsv4_hc_n_hc [[function_constant(FC_DSV4_HC + 0)]];
-@@ -849,2 +1089,83 @@ kernel void kernel_dsv4_hc_post_nocomb_f32(
+@@ -849,2 +1090,83 @@ kernel void kernel_dsv4_hc_post_nocomb_f32(
  
 +// 64-lane cards: the same three kernels indexed by thread position, with no SIMD-group lanes.
 +kernel void kernel_dsv4_hc_pre_f32_w64(
@@ -4410,7 +4416,7 @@ index 5dfd4a60..50b9a6f5 100644
 +}
 +
  kernel void kernel_dsv4_hc_post_f32(
-@@ -909,2 +1230,11 @@ kernel void kernel_dsv4_hc_post_f32(
+@@ -909,2 +1231,11 @@ kernel void kernel_dsv4_hc_post_f32(
  
 +kernel void kernel_zero_bytes(
 +        device char             * dst,
@@ -27141,7 +27147,7 @@ index d3ba8884..ee9c0bf2 100644
 +
  void quantize_q4_0(device const float * src, device block_q4_0 & dst) {
 diff --git a/src/ggml-metal/kernels/quantize.metal b/src/ggml-metal/kernels/quantize.metal
-index f2141c41..7aff840c 100644
+index f2141c41..2c8ad881 100644
 --- a/src/ggml-metal/kernels/quantize.metal
 +++ b/src/ggml-metal/kernels/quantize.metal
 @@ -81,8 +81,17 @@ kernel void kernel_cpy_t_t(
@@ -27258,7 +27264,17 @@ index f2141c41..7aff840c 100644
 +template [[host_name("kernel_cpy_pq2_0_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_pq2_0, 8, dequantize_pq2_0>;
 +template [[host_name("kernel_cpy_ptq1_0_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_ptq1_0, 8, dequantize_ptq1_0>;
  template [[host_name("kernel_cpy_q4_0_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_q4_0, 2, dequantize_q4_0>;
-@@ -328,2 +407,48 @@ template [[host_name("kernel_concat_q8_0")]] kernel kernel_concat_q_t kernel_con
+@@ -316,3 +395,8 @@ kernel void kernel_concat_q(
+ 
+-        *y = *x;
++        // copy in 16-bit units: the AMD compiler miscompiles a struct copy of a 2-byte aligned block
++        typedef ushort unit;
++        static_assert(sizeof(block_q) % sizeof(unit) == 0, "block size must be a multiple of the copy unit");
++        for (int k = 0; k < (int) (sizeof(block_q)/sizeof(unit)); ++k) {
++            ((device unit *) y)[k] = ((device const unit *) x)[k];
++        }
+     }
+@@ -328,2 +412,48 @@ template [[host_name("kernel_concat_q8_0")]] kernel kernel_concat_q_t kernel_con
  
 +// Blocks whose size is not a multiple of four are copied a short at a time: older GCN cards
 +// read a dword off a word boundary as the aligned one.
@@ -27307,16 +27323,16 @@ index f2141c41..7aff840c 100644
 +template [[host_name("kernel_concat_q8_0_al")]] kernel kernel_concat_q_al_t kernel_concat_q_al<block_q8_0>;
 +
  template<typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread float4x4 &)>
-@@ -392,2 +517,3 @@ template [[host_name("kernel_get_rows_f32")]]  kernel get_rows_f_t kernel_get_ro
+@@ -392,2 +522,3 @@ template [[host_name("kernel_get_rows_f32")]]  kernel get_rows_f_t kernel_get_ro
  template [[host_name("kernel_get_rows_f16")]]  kernel get_rows_f_t kernel_get_rows_f<half,  float>;
 +template [[host_name("kernel_get_rows_bf16e")]] kernel get_rows_f_t kernel_get_rows_f<bf16e, float>;
  template [[host_name("kernel_get_rows_i32")]]  kernel get_rows_f_t kernel_get_rows_f<int32_t, int32_t>;
-@@ -401,2 +527,4 @@ template [[host_name("kernel_get_rows_q1_0")]]    kernel get_rows_q_t kernel_get
+@@ -401,2 +532,4 @@ template [[host_name("kernel_get_rows_q1_0")]]    kernel get_rows_q_t kernel_get
  template [[host_name("kernel_get_rows_q2_0")]]    kernel get_rows_q_t kernel_get_rows_q<block_q2_0,    4, dequantize_q2_0>;
 +template [[host_name("kernel_get_rows_pq2_0")]]    kernel get_rows_q_t kernel_get_rows_q<block_pq2_0, 8, dequantize_pq2_0>;
 +template [[host_name("kernel_get_rows_ptq1_0")]]    kernel get_rows_q_t kernel_get_rows_q<block_ptq1_0, 8, dequantize_ptq1_0>;
  template [[host_name("kernel_get_rows_q4_0")]]    kernel get_rows_q_t kernel_get_rows_q<block_q4_0,    2, dequantize_q4_0>;
-@@ -554 +682,79 @@ template [[host_name("kernel_set_rows_f32_i32_tq2_0")]]  kernel set_rows_qK_t ke
+@@ -554 +687,79 @@ template [[host_name("kernel_set_rows_f32_i32_tq2_0")]]  kernel set_rows_qK_t ke
  
 +
 +// a transposed f32 view into a contiguous tensor, 32x32 tiles through threadgroup memory: the reads run along the
