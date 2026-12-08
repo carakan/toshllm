@@ -1678,6 +1678,9 @@ final class ServerManager: ObservableObject {
     @Published var activeID: UUID
 
     private static let storeKey = "multiServerProfiles"
+    /// Where the active instance is remembered, by its position in `servers`: the
+    /// first is the default and the added ones keep their order across launches.
+    private static let activeKey = "activeServerIndex"
     private var pendingPersist: Task<Void, Never>?
 
     private init() {
@@ -1703,13 +1706,30 @@ final class ServerManager: ObservableObject {
         }
         servers = list
         activeID = first.id
+        // The instance the chat drives comes back with the app: it is remembered
+        // by position, so the same instance is active after a relaunch.
+        let stored = UserDefaults.standard.integer(forKey: Self.activeKey)
+        activeID = list[Self.restoredActiveIndex(stored: stored, count: list.count)].id
         persist()
+    }
+
+    /// The position of the instance that drives the chat after a relaunch: the
+    /// remembered one, or the first when the position is gone.
+    static func restoredActiveIndex(stored: Int, count: Int) -> Int {
+        (stored > 0 && stored < count) ? stored : 0
     }
 
     var active: ServerController { servers.first { $0.id == activeID } ?? servers[0] }
 
+    /// The position of the active instance, which is how it is remembered.
+    var activeIndex: Int {
+        servers.firstIndex { $0.id == activeID } ?? 0
+    }
+
     func setActive(_ id: UUID) {
-        if servers.contains(where: { $0.id == id }) { activeID = id }
+        guard let i = servers.firstIndex(where: { $0.id == id }) else { return }
+        activeID = id
+        UserDefaults.standard.set(i, forKey: Self.activeKey)
     }
 
     /// Lowest port not already taken by a server, starting at the default.
@@ -1733,7 +1753,9 @@ final class ServerManager: ObservableObject {
         c.name = name
         c.profile = p
         servers.append(c)
-        activeID = c.id
+        // The newest instance takes over the chat, which is what the user just
+        // added and configured.
+        setActive(c.id)
         persist()
         return c
     }
@@ -1744,7 +1766,7 @@ final class ServerManager: ObservableObject {
         servers[i].stop()
         let wasActive = servers[i].id == activeID
         servers.remove(at: i)
-        if wasActive { activeID = servers[0].id }
+        if wasActive { setActive(servers[0].id) }
         persist()
     }
 
@@ -1941,7 +1963,8 @@ final class ServerController: ObservableObject {
     }
 
     func startOnLaunchIfEnabled() {
-        let settings = ServerSettings.fromDefaults()
+        // The instance's own settings: an added one carries its model and port.
+        let settings = effectiveSettings()
         guard UserDefaults.standard.bool(forKey: SettingsKeys.autoStart), state == .stopped,
               settings.routerMode || !settings.modelPath.isEmpty else { return }
         start(settings)

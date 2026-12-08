@@ -13,9 +13,10 @@ final class AppObjects {
     static let shared = AppObjects()
 
     let manager = ServerManager.shared
-    // The active instance. One server today; switching the active one is handled
-    // when the multi-server UI lands.
-    let server = ServerManager.shared.active
+    // The active instance: the one the chat and the benchmark drive. It follows
+    // the manager, so an instance added later becomes the chat's instance instead
+    // of the one that happened to be active when the app launched.
+    var server: ServerController { manager.active }
     let models = ModelStore()
     let vram = VRAMMonitor()
     let loc = Localizer()
