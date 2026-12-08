@@ -2946,8 +2946,8 @@ struct NativeChatView: View {
     @AppStorage(SettingsKeys.chatMaxImageMegapixels) private var maxImageMegapixels = 1.0
     @AppStorage(SettingsKeys.chatPDFAsImages) private var pdfAsImages = false
     @AppStorage(SettingsKeys.chatShowSystemMessage) private var showSystemMessage = true
-    @AppStorage(SettingsKeys.port) private var port = 8080
-    @AppStorage(SettingsKeys.ctx) private var contextLimit = 16384
+    @AppStorage(SettingsKeys.port) private var primaryPort = 8080
+    @AppStorage(SettingsKeys.ctx) private var primaryContextLimit = 16384
     @AppStorage(SettingsKeys.routerMode) private var routerMode = false
     @AppStorage(SettingsKeys.chatSelectedModel) private var chatSelectedModel = ""
     @State private var draft = ""
@@ -2959,7 +2959,7 @@ struct NativeChatView: View {
     @State private var ocrPending = 0
     @State private var transcriptionPending = 0
     @State private var transcriptionQueue: [PendingSpeechTranscription] = []
-    @AppStorage(SettingsKeys.modelPath) private var modelPath = ""
+    @AppStorage(SettingsKeys.modelPath) private var primaryModelPath = ""
     @AppStorage(SettingsKeys.gpuIndex) private var gpuIndex = -1
     @AppStorage(SettingsKeys.whisperModel) private var whisperModelID = WhisperModel.recommendedID
     @AppStorage(SettingsKeys.speechInputMethod) private var speechInputMethodRaw = ""
@@ -3068,6 +3068,26 @@ struct NativeChatView: View {
                              dryBase: dryBase, dryAllowedLength: dryAllowedLength,
                              dryPenaltyLastN: dryPenaltyLastN, samplers: samplers,
                              backendSampling: backendSampling, customJSON: customJSON)
+    }
+
+    /// The port the chat talks to: the added instance carries its own, the
+    /// default one follows the global setting.
+    private var port: Int { server.profile?.port ?? primaryPort }
+
+    /// The model the chat shows: the added instance owns its own, the default one
+    /// follows the global setting.
+    private var modelPath: String { server.profile?.modelPath ?? primaryModelPath }
+
+    /// The context the engine was started with: the added instance carries its own
+    /// (an automatic one leaves the global number in place).
+    private var contextLimit: Int {
+        let own = server.profile?.ctx ?? 0
+        return own > 0 ? own : primaryContextLimit
+    }
+
+    /// Starts the instance the chat drives, with the settings that belong to it.
+    private func startServer() {
+        server.start(server.profile == nil ? .fromDefaults() : server.effectiveSettings())
     }
 
     private var capabilityTaskID: String {
@@ -3736,7 +3756,7 @@ struct NativeChatView: View {
                     .foregroundStyle(.orange)
                 Text(loc.half(error)).lineLimit(2)
                 Spacer(minLength: 8)
-                Button(loc.t("Reintentar", "Try again")) { server.start(.fromDefaults()) }
+                Button(loc.t("Reintentar", "Try again")) { startServer() }
                     .buttonStyle(.borderedProminent)
                     .disabled(modelPath.isEmpty)
             case .stopped:
@@ -3758,7 +3778,7 @@ struct NativeChatView: View {
                     .buttonStyle(.borderedProminent)
                 } else {
                     Button(loc.t("Iniciar servidor", "Start server"), systemImage: "play.fill") {
-                        server.start(.fromDefaults())
+                        startServer()
                     }
                     .buttonStyle(.borderedProminent)
                 }

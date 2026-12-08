@@ -281,6 +281,20 @@ private struct ServerDetailHero: View {
         GlassActionGroup {
             ServerWebUIButton(server: server)
                 .glassButton()
+            // Which instance the chat drives: the mark says it is the one, and the
+            // button moves the chat over to this one.
+            Button { manager.setActive(server.id) } label: {
+                Label(manager.activeID == server.id
+                      ? loc.t("En uso por el chat", "Used by the chat")
+                      : loc.t("Usar en el chat", "Use in the chat"),
+                      systemImage: manager.activeID == server.id
+                      ? "bubble.left.and.bubble.right.fill"
+                      : "bubble.left.and.bubble.right")
+            }
+            .glassButton()
+            .help(manager.activeID == server.id
+                  ? loc.t("El chat habla con esta instancia", "The chat talks to this instance")
+                  : loc.t("Hablar con el chat desde esta instancia", "Point the chat at this instance"))
             Button { server.restart(server.effectiveSettings()) } label: {
                 Label(loc.t("Reiniciar", "Restart"), systemImage: "arrow.clockwise")
             }

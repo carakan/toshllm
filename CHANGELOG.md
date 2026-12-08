@@ -18,6 +18,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Images: the image engine takes sixteen more upstream commits,** for the ControlNet Union on SDXL, the Flux scheduler's patch tokens, the Krea2 text-fusion names in a Kohya LoRA, the Metal batch_cfg, the device type cache, the LoRAs that merge in F32, the MiniMax-H3 token_refiner weights, the layer split that follows the device capacity, and the server's generation stages and queue limits; they are cherry-picked onto the base commit as well.
 - **The app and the engines ship without debug symbols.** The release builds kept the symbol table, which names every function and the file it came from; the binaries are now stripped, and `STRIP=0` keeps the symbols for a build meant to be debugged.
 
+### Fixed
+
+- **Chat: the chat talks to the instance it is pointed at.** With more than one server configuration, the chat kept talking to the first one: the port, the model, the context and the running state it read were the global ones, while the engine it started and stopped was the active instance, so the chat said the server was stopped while another one was running. The chat now follows the active instance, which the server panel and the menu bar can point at another instance, and that choice is remembered across launches.
+
 ## [0.88.2] - 2026-11-26
 
 ### Added

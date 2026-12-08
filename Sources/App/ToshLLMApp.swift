@@ -50,6 +50,9 @@ private func defaultsMigrationExtraArgs() -> String? {
 struct ToshLLMApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     private let obj = AppObjects.shared
+    // The manager is observed so the windows follow the active instance: when it
+    // changes, the scene re-reads it and the chat drives the new instance.
+    @ObservedObject private var manager = ServerManager.shared
     @ObservedObject private var loc = AppObjects.shared.loc
     @AppStorage(SettingsKeys.menuBarIcon) private var menuBarIcon = true
 
@@ -123,7 +126,7 @@ struct ToshLLMApp: App {
         // for "new conversation" instead of "new window".
         Window(AppInfo.name, id: "chat") {
             ChatMainView()
-                .environmentObject(obj.server)
+                .environmentObject(manager.active)
                 .environmentObject(obj.manager)
                 .environmentObject(obj.models)
                 .environmentObject(obj.vram)
@@ -149,7 +152,7 @@ struct ToshLLMApp: App {
         Window(loc.t("Configuración", "Configuration"), id: "control") {
             ControlPanelView()
                 .tint(AppTheme.accent(appAccentRaw))
-                .environmentObject(obj.server)
+                .environmentObject(manager.active)
                 .environmentObject(obj.manager)
                 .environmentObject(obj.models)
                 .environmentObject(obj.vram)
@@ -168,12 +171,12 @@ struct ToshLLMApp: App {
 
         MenuBarExtra(isInserted: $menuBarIcon) {
             MenuBarView()
-                .environmentObject(obj.server)
+                .environmentObject(manager.active)
                 .environmentObject(obj.manager)
                 .environmentObject(loc)
                 .environmentObject(obj.vram)
         } label: {
-            MenuBarLabel(server: obj.server, vram: obj.vram, loc: obj.loc)
+            MenuBarLabel(server: manager.active, vram: obj.vram, loc: obj.loc)
         }
         .menuBarExtraStyle(.window)
     }
@@ -279,6 +282,17 @@ struct MenuServerRow: View {
     }
 
     @ViewBuilder private var actions: some View {
+        // Which instance the chat drives: the mark says it is the one, and the
+        // button moves the chat over to this one.
+        Button { manager.setActive(c.id) } label: {
+            Image(systemName: manager.activeID == c.id
+                  ? "bubble.left.and.bubble.right.fill"
+                  : "bubble.left.and.bubble.right")
+        }
+        .buttonStyle(.plain)
+        .help(manager.activeID == c.id
+              ? loc.t("El chat habla con esta instancia", "The chat talks to this instance")
+              : loc.t("Hablar con el chat desde esta instancia", "Point the chat at this instance"))
         if running {
             ServerWebUIButton(server: c).controlSize(.small)
             Button(loc.t("Detener", "Stop")) { c.stop() }.controlSize(.small)
