@@ -169,7 +169,7 @@ cp Assets/model-icons/*.webp Assets/model-icons/sources.json "$APP/Contents/Reso
 # Image generation engine (stable-diffusion.cpp; optional)
 # The server is not bundled: the app spawns sd-cli in standalone mode, and the ComfyUI
 # plugin runs the server from the engine build itself.
-IMAGE_STATIC="vendor/stable-diffusion.cpp/build-static/bin"
+IMAGE_STATIC="vendor/stable-diffusion.cpp/${SD_BUILD_DIR:-build-static}/bin"
 if [ -x "$IMAGE_STATIC/sd-cli" ]; then
     mkdir -p "$APP/Contents/Resources/bin-image"
     cp "$IMAGE_STATIC/sd-cli" "$APP/Contents/Resources/bin-image/"

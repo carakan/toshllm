@@ -14,7 +14,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-BIN="vendor/stable-diffusion.cpp/build-static/bin/sd-cli"
+BIN="vendor/stable-diffusion.cpp/${SD_BUILD_DIR:-build-static}/bin/sd-cli"
 [ -x "$BIN" ] || { echo "FAIL: no sd-cli at $BIN; build the image engine first" >&2; exit 2; }
 
 DIFFUSION="${QWEN_DIFFUSION_MODEL:-/Volumes/Sdiffusion/python/stable-diffusion-webui/models/Stable-diffusion/QwenImage/Turbo/Qwen-Image-2.1-Turbo-AD-Q5_K.gguf}"
