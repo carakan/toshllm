@@ -40,10 +40,14 @@ Patch layout:
 | `patches/image-metal/0003-metal-host.patch` | same | `ggml/src/ggml-metal/*.cpp\|.m\|.h` — host side, dispatch, function constants |
 | `patches/image/0050,0051,0053,0057,0059,0060,0061,0073,0074,0075,0077` | engine root | the engine-side features and fixes, re-cut against master |
 
-The engine builds beside the stable one, so both can be compared:
+The engine builds beside the stable one, so both can be compared. `SD_BUILD_DIR` is the
+convention for the port branch: **`next` means the testing build, in its own directory, and
+never mixes with the stable `fork/main` build.** The Qwen-Image gate (`test-qwen-image.sh`)
+and the app bundle (`make-app.sh`) read the same variable, so the gate and the shipped app
+always carry the engine the build produced:
 
 ```sh
-SD_BUILD_DIR=build-static-next SKIP_LLAMA=1 SKIP_WHISPER=1 ./scripts/build-engines.sh
+SD_BUILD_DIR=build-static-next ./scripts/build-engines.sh   # port engine + gate + bundle
 #   stable engine: vendor/stable-diffusion.cpp/build-static/bin/sd-cli
 #   ported engine: vendor/stable-diffusion.cpp/build-static-next/bin/sd-cli
 ```
