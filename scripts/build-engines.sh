@@ -34,7 +34,7 @@ WHISPER_COMMIT="${WHISPER_COMMIT:-371b5a7561823ab2bb32142d2751e35e7534727b}" # w
 # next bump that cannot take master whole. Master's API refactor #2365 (opaque
 # sd_opt_t/sd_result_t) does not touch this app: ToshLLM and the ComfyUI node spawn
 # sd-cli, whose modes survive as strings.
-SD_COMMIT="${SD_COMMIT:-da1c031c0b1b0d3c4ee1a8fdfaa124be8eb8c723}"   # stable-diffusion.cpp master
+SD_COMMIT="${SD_COMMIT:-baf0da07f2366407f088f8af3b4bd1538d7c5393}" # stable-diffusion.cpp master
 SD_CHERRY_PICKS="${SD_CHERRY_PICKS:-}"
 # The image engine takes the ggml commit its Metal port targets, which is sd.cpp
 # master's own submodule pin (leejet/ggml): the two are kept together so the port
